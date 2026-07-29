@@ -1,0 +1,113 @@
+networks:
+  observability:
+    name: observability
+
+services:
+  # --- L: Loki (logs) ---
+  loki:
+    image: grafana/loki:3.2.1
+    container_name: loki
+    user: "0:0" # evita erro de permissão no volume nomeado (lab local)
+    command: -config.file=/etc/loki/loki-config.yaml
+    volumes:
+      - ./loki/loki-config.yaml:/etc/loki/loki-config.yaml:ro
+      - loki-data:/tmp/loki
+    ports:
+      - "3100:3100"
+    networks:
+      - observability
+
+  # --- G: Grafana (visualização) ---
+  grafana:
+    image: grafana/grafana:11.2.2
+    container_name: grafana
+    environment:
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+      - GF_FEATURE_TOGGLES_ENABLE=traceqlEditor
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - loki
+      - tempo
+      - mimir
+    networks:
+      - observability
+
+  # --- T: Tempo (traces) ---
+  tempo:
+    image: grafana/tempo:2.6.1
+    container_name: tempo
+    user: "0:0" # evita erro de permissão no volume nomeado (lab local)
+    command: -config.file=/etc/tempo/tempo.yaml
+    volumes:
+      - ./tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo-data:/data/tempo
+    ports:
+      - "3200:3200"   # Tempo query API / UI backend
+    networks:
+      - observability
+
+  # --- M: Mimir (métricas / long-term storage do Prometheus) ---
+  mimir:
+    image: grafana/mimir:2.14.1
+    container_name: mimir
+    command: -config.file=/etc/mimir/mimir.yaml
+    volumes:
+      - ./mimir/mimir.yaml:/etc/mimir/mimir.yaml:ro
+      - mimir-data:/data/mimir
+    ports:
+      - "9009:9009"
+    networks:
+      - observability
+
+  # --- Alloy: coletor OpenTelemetry / agente de telemetria ---
+  alloy:
+    image: grafana/alloy:v1.4.3
+    container_name: alloy
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --stability.level=public-preview
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+    ports:
+      - "4317:4317"   # OTLP gRPC (recebe da aplicação Java)
+      - "4318:4318"   # OTLP HTTP
+      - "12345:12345" # UI/debug do Alloy
+    depends_on:
+      - loki
+      - tempo
+      - mimir
+    networks:
+      - observability
+
+  # --- Aplicação Java de exemplo, instrumentada com OTel Java Agent ---
+  java-app:
+    build: ./java-app
+    container_name: java-app
+    environment:
+      - OTEL_SERVICE_NAME=demo-java-app
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy:4317
+      - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+      - OTEL_TRACES_EXPORTER=otlp
+      - OTEL_METRICS_EXPORTER=otlp
+      - OTEL_LOGS_EXPORTER=otlp
+      - OTEL_METRIC_EXPORT_INTERVAL=5000
+      - OTEL_RESOURCE_ATTRIBUTES=deployment.environment=local
+    ports:
+      - "8080:8080"
+    depends_on:
+      - alloy
+    networks:
+      - observability
+
+volumes:
+  loki-data:
+  tempo-data:
+  mimir-data:
+  grafana-data:
